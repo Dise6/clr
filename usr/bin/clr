@@ -1,0 +1,130 @@
+#!/bin/bash
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[0;33m'
+BLUE='\033[1;34m'
+NC='\033[0m'
+# Доступные функции: 
+show_help() {
+	echo "Command:"
+	echo "clr <file_name>" # Классическое удаление всего как rm -rf 
+	echo "clr <directory> -s <file-safe>" # Очистка директории с правилами исключения
+	echo "clr ./<directory> -s <file-safe>" # Игнорирование глобального поиска
+	echo "clr <directory> -s <"*.file"> ..."
+}
+
+
+# Проверка наличия аргументов 
+if [ $# -eq 0 ]; then
+	show_help
+	exit 1
+fi
+# Обработка имени объекта 
+object=$1
+object=${object%/}  # Для среза / после названия директории 
+shift 
+
+ARGS=("$@") # Сохранение аргументов для последующей обработки 
+ 
+if [[ "$object" == *"/"* ]]; then
+	# Если это явный путь, просто проверяем существование 
+	if [ -e "$object" ]; then
+		MATCHES=("$(realpath "$object")")
+	else
+		MATCHES=()
+	fi 
+else
+	# Если ввели просто имя - то включается глобальный поиск по системе
+	echo -e "${YELLOW}A search for the '$object' is underway across the entire system${NC}"
+
+	# Ищем, исключая системные, виртуальные, папки 
+	mapfile -t MATCHES < <(find / \( -path /proc -o -path /sys -o -path /dev -o -path /run -o -path /var/lib/docker -o -path /var/cache \) -prune -o -name "$object" -print 2>/dev/null)
+fi
+
+NUM_MATCHES=${#MATCHES[@]}
+
+# Анализ результатов поиска
+if [ "$NUM_MATCHES" -eq 0 ]; then
+	echo -e "${RED}Error ${NC}<The object does not exist>"
+	exit 1
+elif [ "$NUM_MATCHES" -eq 1 ]; then
+	#Найдено одно совпадение берем его путь 
+	object="${MATCHES[0]}"
+else
+	#Найдено несколько совпадений -выводим список по твоему шаблону
+	echo -e "${YELLOW}Several '$object' found, select the desired one:${NC}"
+	for i in "${!MATCHES[@]}"; do
+		INDEX=$((i + 1))
+		PATH_OBJ="${MATCHES[$i]}"
+
+		if [ -d "$PATH_OBJ" ]; then
+			TYPE="Directory"
+		else
+			TYPE="File"
+		fi
+		echo -e "$INDEX. ${GREEN}$TYPE${NC} (will be removed) <${BLUE}$PATH_OBJ${NC}>"
+	done
+
+	echo ""
+	read -p "Enter the number of the desired (1-$NUM_MATCHES): " CHOICE
+
+	# Валидация выбора пользователя 
+	if ! [[ "$CHOICE" =~ ^[0-9]+$ ]] || [ "$CHOICE" -lt 1 ] || [ "$CHOICE" -gt "$NUM_MATCHES" ]; then
+		echo -e "${RED}Error ${NC}<Wrong choise>"
+		exit 1
+	fi
+
+	# Записываем выбранный путь в переменную object
+	object="${MATCHES[$((CHOICE - 1))]}"
+fi
+
+# Восстанавливаем сохраненные аргументы
+set -- "${ARGS[@]}"
+# Если нет флага исключений (-s) то просто удаяем объект 
+if [ "$1" != "-s" ]; then
+	rm -rf "$object"
+	echo -e "${GREEN}Removed: $object${NC}"
+	exit 0
+fi 
+
+# Проверка что цель - это директория, исключения работают только внутри директории 
+if [ ! -d "$object" ]; then 
+	echo -e "${RED}Error ${NC}<The exception applies only to the directory>"
+	exit 1
+fi 
+
+shift # Пропускаем флан -s 
+EXCEPTIONS=("$@")
+
+if [ ${#EXCEPTIONS[@]} -eq 0 ]; then 
+	echo -e "${RED}Error ${NC}<No exceptions are specified when using the -s flag>"
+	exit 1
+fi 
+
+SAFE_DIR="$object/safe"
+mkdir -p "$SAFE_DIR"
+
+#Перемещаем исключения в под директорию
+for exc in "${EXCEPTIONS[@]}"; do
+	# Убираем возможные пути и оставляем только имя файла/папки
+	exc_basename=$(basename "$exc")  
+
+	mapfile -t FOUND_FILES < <(find "$object" -mindepth 1 -maxdepth 1 -name "$exc_basename" 2>/dev/null)
+
+	if [ ${#FOUND_FILES[@]} -eq 0 ]; then
+		echo -e "${YELLOW} Warning <Exception '$exc_basename' not found in '$object'>${NC}"
+	else
+		# Перемещаем каждый найденный по маске файл
+		for file in "${FOUND_FILES[@]}"; do
+			file_basename=$(basename "$file")
+			if [ "$file_basename" != "safe" ]; then
+				mv "$file" "$SAFE_DIR/"
+				echo -e "${GREEN} Saved <The exception '$file_basename' has been saved to the '$SAFE_DIR/'>${NC}"
+			fi
+		done
+	fi
+done
+find "$object" -mindepth 1 -maxdepth 1 -name "safe" -prune -o -exec rm -rf {} +
+
+echo -e "${GREEN}Cleanup complete${NC}"

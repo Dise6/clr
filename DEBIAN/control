@@ -1,0 +1,7 @@
+Package: clr
+Version: 1.0.0
+Section: utils
+Priority: optional
+Architecture: all
+Maintainer: Dise6 <aldonindmitrij369@gmail.com>
+Description: Smart file removal utility with wildcard exception
